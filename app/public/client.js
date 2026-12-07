@@ -4,7 +4,9 @@ import {LocalRoom} from './local-room.js';
 import {setupLeaderboard} from './leaderboard.js';
 const $=id=>document.getElementById(id);
 const canvas=$('game'),ctx=canvas.getContext('2d',{alpha:false});
-const W=480,H=660,BLOCK=43,GROUND=566;
+const W=480,H=660,BLOCK=43,GROUND=566,LIFT=80;
+// Die ersten Stockwerke etwas höher zeigen, damit das Fundament nicht hinter dem Knopf «Bauteil setzen» liegt.
+const cameraFor=level=>Math.max(-LIFT,(level-5)*BLOCK);
 const store={get(k,d){try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch{}}};
 const session={get(k,d){try{let v=sessionStorage.getItem(k);if(!v){v=d;sessionStorage.setItem(k,v)}return v}catch{return d}}};
 const player=session.get('pauer-player',crypto.randomUUID());
@@ -43,8 +45,8 @@ function connect(){
   ws.onerror=()=>{};
 }
 connect();setInterval(()=>{if(ws?.readyState===WebSocket.OPEN)ws.send('__ping')},25000);
-function syncHud(){ $('height').textContent=s.level*3;$('score').textContent=s.score.toLocaleString('de-CH');$('best').textContent=best.height;const dots=$('pauer-indicator').querySelectorAll('i');for(let i=0;i<3;i++)dots[i].classList.toggle('on',i<s.streak%3);targetCamera=Math.max(0,s.level-5)*BLOCK;}
-function startPlay(){leaderboard.reset();debris=null;started=true;phase='playing';elapsed=0;fall=null;pending=null;camera=targetCamera=Math.max(0,s.level-5)*BLOCK;$('overlay').hidden=true;$('play-controls').hidden=false;$('drop').disabled=false;canvas.setAttribute('aria-label','Kran-Spiel. Tippen oder Leertaste zum Setzen. Escape pausiert.');syncHud();audioPlay(music);}
+function syncHud(){ $('height').textContent=s.level*3;$('score').textContent=s.score.toLocaleString('de-CH');$('best').textContent=best.height;const dots=$('pauer-indicator').querySelectorAll('i');for(let i=0;i<3;i++)dots[i].classList.toggle('on',i<s.streak%3);targetCamera=cameraFor(s.level);}
+function startPlay(){leaderboard.reset();debris=null;started=true;phase='playing';elapsed=0;fall=null;pending=null;camera=targetCamera=cameraFor(s.level);$('overlay').hidden=true;$('game-frame').scrollIntoView({block:'nearest',behavior:reduced?'auto':'smooth'});$('play-controls').hidden=false;$('drop').disabled=false;canvas.setAttribute('aria-label','Kran-Spiel. Tippen oder Leertaste zum Setzen. Escape pausiert.');syncHud();audioPlay(music);}
 function start(){if(!connected)return;if(phase==='paused'){phase=priorPhase;$('overlay').hidden=true;$('play-controls').hidden=false;audioPlay(music);return}if(phase==='over'||s.ended){awaitReset=true;$('start').disabled=true;ws.send(JSON.stringify({type:'reset'}));return}startPlay()}
 $('start').onclick=start;
 function xAt(t){const range=W-44-s.width,ph=t/s.motion.period*Math.PI*2-Math.PI/2+(s.level%2?Math.PI:0),wind=s.motion.wind?Math.sin(t/680+s.level)*s.motion.wind:0;return Math.max(22,Math.min(W-22-s.width,22+range*(.5+.5*Math.sin(ph))+wind));}
