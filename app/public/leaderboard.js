@@ -16,24 +16,17 @@ const words = {
   metres: '{height} m'
 };
 
-const configured = () => Boolean(LEADERBOARD.url && LEADERBOARD.key);
+const configured = () => Boolean(LEADERBOARD.api);
 const number = n => Math.round(Number(n) || 0).toLocaleString('de-CH');
 
-async function rpc(name, body) {
-  const response = await fetch(LEADERBOARD.url.replace(/\/+$/, '') + '/rest/v1/rpc/' + name, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      apikey: LEADERBOARD.key,
-      // Alte "anon"-Schlüssel (JWT) brauchen zusätzlich Authorization. Neue "sb_publishable_"-Schlüssel nicht.
-      ...(LEADERBOARD.key.startsWith('sb_') ? {} : { Authorization: 'Bearer ' + LEADERBOARD.key })
-    },
-    body: JSON.stringify(body)
+async function api(method, body, query = '') {
+  const response = await fetch(LEADERBOARD.api + query, {
+    method,
+    headers: body ? { 'Content-Type': 'application/json' } : {},
+    body: body ? JSON.stringify(body) : undefined,
+    cache: 'no-store'
   });
-  if (!response.ok) {
-    const text = await response.text().catch(() => '');
-    throw new Error(text.includes('too_many_entries') ? 'tooMany' : 'error');
-  }
+  if (!response.ok) throw new Error(response.status === 429 ? 'tooMany' : 'error');
   return response.json();
 }
 
@@ -82,7 +75,7 @@ export function setupLeaderboard({ getRun }) {
     if (!configured()) { setMessage('notConfigured'); return; }
     setMessage('loading');
     try {
-      const rows = await rpc('pauer_am_haken_board', { p_limit: BOARD_SIZE });
+      const rows = await api('GET', null, '?limit=' + BOARD_SIZE);
       let marked = false;
       for (const entry of rows) {
         const mine = Boolean(lastResult) && !marked && Number(entry.rank) === lastResult.rank && entry.name === lastResult.name;
@@ -129,9 +122,9 @@ export function setupLeaderboard({ getRun }) {
     if (!configured()) { setMessage('notConfigured'); return; }
     busy = true; submit.disabled = true; submit.textContent = words.saving; setMessage('');
     try {
-      const [result] = await rpc('pauer_am_haken_submit', {
-        p_name: name, p_email: email, p_score: run.score, p_height: run.height, p_floors: run.floors,
-        p_perfects: run.perfects, p_streak: run.bestStreak
+      const result = await api('POST', {
+        name, email, score: run.score, height: run.height, floors: run.floors,
+        perfects: run.perfects, streak: run.bestStreak
       });
       writePlayer({ name, email });
       submittedRunId = run.id;

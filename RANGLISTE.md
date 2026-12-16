@@ -1,31 +1,58 @@
-# Rangliste einrichten (Supabase)
+# Pauer am Haken auf dem Plesk-Server (Hosttech)
 
-Die Rangliste von «Pauer am Haken» speichert Name, E-Mail-Adresse, Punkte und Höhe im
-bestehenden Supabase-Projekt **«Ranglisten der Spiele»** (dasselbe wie bei Iischi Party, HORNOX
-und dem Schnyder-Game). Die Tabellen heissen `pauer_am_haken_…`, die anderen Spiele werden nicht berührt.
-Andere Spieler sehen nur **Platz, Name, Höhe und Punkte**. E-Mail-Adressen sind nur im Supabase-Dashboard sichtbar.
+Öffentliche Adresse: **https://ulrich-imboden.ch/pauer-am-haken**
 
-## 1. Datenbank vorbereiten (einmalig)
-1. Auf https://supabase.com das Projekt **«Ranglisten der Spiele»** öffnen.
-2. Links **SQL Editor** öffnen.
-3. Den ganzen Inhalt von [`supabase/rangliste.sql`](supabase/rangliste.sql) einfügen und auf **Run** klicken.
+So läuft es:
+1. Push auf `main` → GitHub Action [`.github/workflows/plesk.yml`](.github/workflows/plesk.yml) legt Spiel
+   (`app/public`) und Ranglisten-Schnittstelle (`server/api`) fertig in den Branch **`plesk`**.
+2. GitHub meldet den Push per **Webhook** an Plesk → Plesk holt `plesk` und kopiert ihn nach
+   `httpdocs/pauer-am-haken`.
+3. Die Rangliste speichert in einer **MySQL-Datenbank** auf demselben Server. Spieler geben Name und
+   E-Mail-Adresse ein. Sichtbar sind nur **Platz, Name, Höhe und Punkte**, die E-Mail-Adresse bleibt in der Datenbank.
 
-## 2. Spiel verbinden
-Ist bereits erledigt: [`app/public/leaderboard-config.js`](app/public/leaderboard-config.js) enthält
-die Projekt-Adresse und den öffentlichen **Publishable key** (`sb_publishable_…`).
-Den **Secret key** (`sb_secret_…`) niemals dort eintragen.
+Voraussetzung: Die Domain `ulrich-imboden.ch` liegt in diesem Plesk-Abo, mit PHP 8 (Standard bei Hosttech).
 
-## Einträge ansehen
-Supabase → **Table Editor**:
-- `pauer_am_haken_rangliste`: bestes Ergebnis pro Spieler mit Platz, Name, E-Mail, Punkten, Höhe in Metern,
-  Stockwerken, perfekten Treffern, bester Serie, Anzahl Läufe und Datum.
+## 1. Datenbank anlegen (einmalig)
+1. Plesk → `ulrich-imboden.ch` → **Datenbanken** → **Datenbank hinzufügen**.
+   Name z. B. `pauer_am_haken`, Benutzer und Passwort anlegen (Passwort notieren).
+2. Bei der neuen Datenbank auf **phpMyAdmin** → Reiter **SQL** → Inhalt von
+   [`server/rangliste.sql`](server/rangliste.sql) einfügen → **OK**.
+
+## 2. Zugangsdaten hinterlegen (einmalig, nicht im Repository)
+1. Plesk → **Dateien**. Im obersten Ordner des Abos (dort, wo auch `httpdocs` liegt, **nicht** darin)
+   die Datei `pauer-am-haken-config.php` anlegen.
+2. Inhalt aus [`server/pauer-am-haken-config.example.php`](server/pauer-am-haken-config.example.php)
+   übernehmen und Datenbankname, Benutzer und Passwort eintragen. `host` ist meist `localhost`
+   (steht in Plesk bei der Datenbank).
+
+Liegt die Website nicht unter `httpdocs`, sondern tiefer verschachtelt, findet die Schnittstelle die Datei
+nicht. Dann in Plesk unter **PHP-Einstellungen** → zusätzliche Direktiven eine Umgebungsvariable `PAUER_CONFIG`
+mit dem vollen Pfad setzen oder die Datei so ablegen, dass sie drei Ordner über `pauer-am-haken/api/` liegt.
+
+## 3. Git-Deployment mit Webhook (einmalig)
+1. Plesk → `ulrich-imboden.ch` → **Git** → **Repository hinzufügen** → **Remote-Git-Hosting**.
+2. Repository-URL: `https://github.com/enya-zip/Pauer-am-Haken.git`
+   (privates Repository: SSH-Adresse `git@github.com:enya-zip/Pauer-am-Haken.git` verwenden und den von
+   Plesk angezeigten öffentlichen Schlüssel auf GitHub unter **Settings → Deploy keys** eintragen, nur Lesezugriff).
+3. **Bereitstellungsmodus: Automatisch**. **Bereitstellungspfad:** `httpdocs/pauer-am-haken`.
+4. Nach dem Anlegen in den Repository-Einstellungen den **Branch** auf `plesk` stellen.
+   (Der Branch existiert erst nach dem ersten Lauf der GitHub Action, also nach dem ersten Push auf `main`.)
+5. Plesk zeigt eine **Webhook-URL**. Auf GitHub: **Settings → Webhooks → Add webhook** →
+   Payload URL = diese Adresse, Content type `application/json`, Event **Just the push event** → speichern.
+
+Ab jetzt: Commit auf `main` → nach etwa einer Minute ist die neue Version unter
+`ulrich-imboden.ch/pauer-am-haken` online.
+
+## Einträge ansehen und löschen
+Plesk → Datenbanken → phpMyAdmin:
+- `pauer_am_haken_rangliste`: bestes Ergebnis pro Spieler mit Name, E-Mail, Punkten, Höhe, Stockwerken,
+  perfekten Treffern, bester Serie, Anzahl Läufe und Datum.
 - `pauer_am_haken_alle_spiele`: alle einzelnen Spiele. Hier lassen sich Einträge löschen
-  (z. B. bei Auskunfts- oder Löschanfragen nach Datenschutzgesetz oder bei verdächtigen Punktzahlen).
+  (Auskunfts- oder Löschanfragen nach Datenschutzgesetz, verdächtige Punktzahlen).
 
 ## Gut zu wissen
 - Rangiert wird nach **Punkten**. Pro E-Mail-Adresse zählt nur das beste Ergebnis.
-- Pro E-Mail-Adresse sind höchstens 20 Einträge pro Stunde möglich (Spam-Schutz).
-- Die Punkte werden im Browser berechnet. Wer sich mit Technik auskennt, könnte eine falsche Punktzahl einsenden.
-  Die Datenbank lehnt unmögliche Werte ab (mehr als 350 Punkte pro Stockwerk). Verdächtige Einträge trotzdem vor einer
-  Gewinnerauswahl prüfen.
-- Falls das Spiel auf einer Website mit Content-Security-Policy eingebettet wird, muss `connect-src` die Supabase-Adresse erlauben.
+- Höchstens 20 Einträge pro E-Mail-Adresse und Stunde (Spam-Schutz).
+- Die Punkte werden im Browser berechnet. Die Schnittstelle lehnt unmögliche Werte ab
+  (mehr als 350 Punkte pro Stockwerk). Verdächtige Einträge vor einer Gewinnerauswahl trotzdem prüfen.
+- Die bisherige Supabase-Rangliste und die GitHub-Pages-Version werden nicht mehr verwendet.
