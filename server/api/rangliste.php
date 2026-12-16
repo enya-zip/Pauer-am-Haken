@@ -3,8 +3,11 @@
 //
 //   GET  rangliste.php?limit=10      -> [{ rank, name, score, height }, …]   (nie E-Mail-Adressen)
 //   POST rangliste.php?action=start  -> { run }   neue Lauf-ID beim Spielstart
-//   POST rangliste.php               <- { run, name, email, score, height, floors, perfects, streak }
-//                                    -> { rank, score, height, total }   nur zu DIESEM Lauf
+//   POST rangliste.php               <- { run, name, email, drops: [elapsed, …] }
+//                                    -> { rank, score, height, floors, total }   nur zu DIESEM Lauf
+//
+// Der Server rechnet die Runde aus den Zeitpunkten der Abwürfe selbst nach (replay(), eine Kopie
+// von app/public/rules.js). Punkte und Höhe aus dem Browser werden nicht angenommen.
 //
 // Fehler: 400 {"error":"invalid"|"name"|"run"}, 429 {"error":"too_many_entries"},
 //         503 {"error":"not_configured"}, 500 {"error":"error"}
@@ -15,23 +18,17 @@
 
 declare(strict_types=1);
 
-// Punkte: Pro Stockwerk gibt es höchstens 350 Punkte (150 perfekt + 200 Pauer-Bonus), 3 m pro Stockwerk.
-const MAX_POINTS_PER_FLOOR = 350;
-const METRES_PER_FLOOR = 3;
-
 // Mindestspielzeit. Herleitung aus der Spiellogik (app/public/client.js, rules.js):
-// - Ein Bauteil kann nur in der Phase "playing" gesetzt werden (drop()).
-// - Danach fällt es: tick() landet es erst, wenn fallTime > 460 ms ist, und schaltet
-//   erst dann wieder auf "playing". Vorher ist kein weiteres Setzen möglich.
-// - dt ist pro Frame auf höchstens 40 ms begrenzt, die Spielzeit läuft also nie schneller
-//   als die echte Zeit. Ein Stockwerk dauert damit in echter Zeit mindestens 460 ms, auch
-//   bei sofortigem Weitertippen. Wer weiterkommen will, wartet zusätzlich, bis der Kran
-//   (Periode mindestens 1550 ms, rules.js) über dem Turm steht.
-// - Gewählt: 400 ms pro Stockwerk, rund 13 % unter dem technischen Minimum, damit auch sehr
-//   schnelle echte Spieler nie abgelehnt werden.
-// - Abzüglich 5 s Puffer: Der Client holt die Lauf-ID parallel zum Spielstart. Bei langsamem
-//   Netz kommt die Anfrage erst nach den ersten Stockwerken beim Server an.
-const MIN_MS_PER_FLOOR = 400;
+// - "elapsed" eines Abwurfs ist die Spielzeit, seit das Bauteil am Haken erschienen ist. Sie läuft nur
+//   in der Phase "playing", und dt ist pro Frame auf höchstens 40 ms begrenzt: Spielzeit läuft also
+//   nie schneller als echte Zeit. Pausen verlängern nur die echte Zeit.
+// - Nach jedem Abwurf fällt das Bauteil: tick() landet es erst bei fallTime > 460 ms. Vorher ist kein
+//   weiterer Abwurf möglich.
+// - Echte Spielzeit >= Summe aller elapsed + 460 ms pro Abwurf. Das ist ein hartes Minimum.
+// - Verlangt werden 95 % davon, abzüglich 5 s Puffer: Der Client holt die Lauf-ID parallel zum
+//   Spielstart, bei langsamem Netz kommt die Anfrage verspätet beim Server an.
+const FALL_MS = 460;
+const MIN_TIME_FACTOR = 0.95;
 const START_GRACE_MS = 5000;
 
 // Eine Lauf-ID gilt einmal und höchstens 2 Stunden. Gute Läufe dauern wenige Minuten; selbst
@@ -188,15 +185,78 @@ function name_blocked(string $name): bool {
 
 // ---------- Rangliste ----------
 
-function int_field(array $body, string $key, int $max): int {
-  $value = $body[$key] ?? 0;
-  if (!is_int($value) && !(is_string($value) && ctype_digit($value)) && !(is_float($value) && floor($value) === $value)) {
-    reply(400, ['error' => 'invalid']);
-  }
-  $value = (int)$value;
-  if ($value < 0 || $value > $max) reply(400, ['error' => 'invalid']);
-  return $value;
+// ---------- Nachrechnen der Runde (Kopie von app/public/rules.js) ----------
+// Muss bei jeder Regeländerung mitgezogen werden. JavaScript rechnet mit denselben 64-Bit-Gleitkommazahlen;
+// Math.round wird unten genau nachgebaut (PHP round() rundet anders).
+
+const WORLD = 480;
+const MAX_DROPS = 1000;          // Spiel endet spätestens nach Stockwerk 1000 (rules.js: s.level >= 999)
+const MAX_ELAPSED_MS = 120000;   // wie validateAction()
+
+function js_round(float $x): float {
+  $floor = floor($x);
+  return ($x - $floor >= 0.5) ? $floor + 1 : $floor;
 }
+
+function difficulty(int $level): array {
+  $over = max(0, $level - 25);
+  return [
+    'period' => max(1100, max(1550, 3900 - $level * 95) - $over * 10),
+    'wind' => $level >= 7 ? min(30, min(13, $level * .55) + $over * .4) : 0,
+    'offset' => $over > 0 ? $level * .7 : 0,
+    'cap' => max(120, 210 - $over * 2),
+  ];
+}
+
+function motion(array $s, int $t): float {
+  $width = $s['width'];
+  $range = WORLD - 44 - $width;
+  $d = difficulty($s['level']);
+  $phase = $t / $d['period'] * M_PI * 2 - M_PI / 2 + ($s['level'] % 2 ? M_PI : 0) + $d['offset'];
+  $wind = $d['wind'] ? sin($t / 680 + $s['level']) * $d['wind'] : 0;
+  return max(22, min(WORLD - 22 - $width, 22 + $range * (.5 + .5 * sin($phase)) + $wind));
+}
+
+// Spielt alle Abwürfe nach. Gibt das Ergebnis zurück oder null, wenn die Folge nach den Regeln
+// unmöglich ist (ungültiger Zeitpunkt, Abwurf nach Spielende, Runde nicht beendet).
+function replay(array $drops): ?array {
+  if (count($drops) < 1 || count($drops) > MAX_DROPS || !array_is_list($drops)) return null;
+  $s = ['level' => 0, 'score' => 0, 'width' => 210, 'x' => 135, 'streak' => 0, 'perfects' => 0, 'bestStreak' => 0, 'ended' => false];
+  foreach ($drops as $t) {
+    if ($s['ended'] || !is_int($t) || $t < 0 || $t > MAX_ELAPSED_MS) return null;
+    $rawX = motion($s, $t);
+    $delta = $rawX - $s['x'];
+    $tolerance = max(5, min(10, $s['width'] * .047));
+    $perfect = abs($delta) <= $tolerance;
+    $left = max($rawX, $s['x']);
+    $right = min($rawX + $s['width'], $s['x'] + $s['width']);
+    $overlap = $right - $left;
+    if ($overlap < 9) { $s['ended'] = true; continue; }
+    $streak = $perfect ? $s['streak'] + 1 : 0;
+    $bonus = $perfect && $streak % 3 === 0;
+    $width = $perfect ? $s['width'] : $overlap;
+    $x = $perfect ? $s['x'] : $left;
+    if ($bonus) {
+      $gain = max(0, min(18, difficulty($s['level'])['cap'] - $width));
+      $width += $gain;
+      $x = max(22, min(WORLD - 22 - $width, $x - $gain / 2));
+    }
+    $points = $perfect ? 150 + ($bonus ? 200 : 0) : (int)js_round(50 + 50 * $overlap / $s['width']);
+    $s = [
+      'level' => $s['level'] + 1, 'score' => $s['score'] + $points, 'width' => $width, 'x' => $x, 'streak' => $streak,
+      'perfects' => $s['perfects'] + ($perfect ? 1 : 0), 'bestStreak' => max($s['bestStreak'], $streak), 'ended' => $s['level'] >= 999,
+    ];
+  }
+  if (!$s['ended']) return null;
+  return ['score' => $s['score'], 'floors' => $s['level'], 'height' => $s['level'] * 3, 'perfects' => $s['perfects'], 'streak' => $s['bestStreak']];
+}
+
+// Mindestdauer in ms für diese Abwürfe (Herleitung oben bei FALL_MS).
+function min_duration_ms(array $drops): int {
+  return (int)floor(MIN_TIME_FACTOR * (array_sum($drops) + FALL_MS * count($drops)) - START_GRACE_MS);
+}
+
+// ---------- Rangliste ----------
 
 // Bestes sichtbares Ergebnis pro E-Mail-Adresse (bei Gleichstand zählt, wer früher dort war).
 const BEST_SQL = '
@@ -236,15 +296,10 @@ function submit(PDO $pdo, array $body): array {
   if (strlen($email) > 254 || !filter_var($email, FILTER_VALIDATE_EMAIL)) reply(400, ['error' => 'invalid']);
   if (name_blocked($name)) reply(400, ['error' => 'name']);
 
-  $score = int_field($body, 'score', 350000);
-  $height = int_field($body, 'height', 3000);
-  $floors = int_field($body, 'floors', 1000);
-  $perfects = int_field($body, 'perfects', 1000);
-  $streak = int_field($body, 'streak', 1000);
-  // Unmögliche Werte ablehnen (die Punkte werden im Browser berechnet).
-  if ($score > $floors * MAX_POINTS_PER_FLOOR || $height !== $floors * METRES_PER_FLOOR || $perfects > $floors || $streak > $perfects) {
-    reply(400, ['error' => 'invalid']);
-  }
+  // Runde aus den Abwürfen nachrechnen. Was der Browser sonst noch schickt, zählt nicht.
+  $result = is_array($body['drops'] ?? null) ? replay($body['drops']) : null;
+  if ($result === null) reply(400, ['error' => 'invalid']);
+  ['score' => $score, 'height' => $height, 'floors' => $floors, 'perfects' => $perfects, 'streak' => $streak] = $result;
   $run = (string)($body['run'] ?? '');
   if (!preg_match('/^[0-9a-f]{64}$/', $run)) reply(400, ['error' => 'run']);
 
@@ -263,9 +318,9 @@ function submit(PDO $pdo, array $body): array {
   $duration = $pdo->prepare('SELECT TIMESTAMPDIFF(MICROSECOND, started_at, used_at) DIV 1000 FROM pauer_am_haken_laeufe WHERE id = ?');
   $duration->execute([$runId]);
   $ms = (int)$duration->fetchColumn();
-  if ($ms < $floors * MIN_MS_PER_FLOOR - START_GRACE_MS) reply(400, ['error' => 'run']);
+  if ($ms < min_duration_ms($body['drops'])) reply(400, ['error' => 'run']);
 
-  $pdo->prepare('INSERT INTO pauer_am_haken_alle_spiele (name, email, score, hoehe, stockwerke, perfekt, beste_serie, dauer_sekunden) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+  $pdo->prepare('INSERT INTO pauer_am_haken_alle_spiele (name, email, score, hoehe, stockwerke, perfekt, beste_serie, dauer_sekunden, nachgerechnet) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)')
       ->execute([$name, $email, $score, $height, $floors, $perfects, $streak, intdiv($ms, 1000)]);
 
   // Platz DIESES Laufs unter den anderen Spielern. Frühere Einträge derselben E-Mail zählen nicht mit,
@@ -275,8 +330,11 @@ function submit(PDO $pdo, array $body): array {
   $others = $pdo->prepare('SELECT COUNT(DISTINCT email) FROM pauer_am_haken_alle_spiele WHERE versteckt = 0 AND email <> ?');
   $others->execute([$email]);
 
-  return ['rank' => (int)$better->fetchColumn() + 1, 'score' => $score, 'height' => $height, 'total' => (int)$others->fetchColumn() + 1];
+  return ['rank' => (int)$better->fetchColumn() + 1, 'score' => $score, 'height' => $height, 'floors' => $floors, 'total' => (int)$others->fetchColumn() + 1];
 }
+
+// Tests (server/tests/replay-compare.php) binden diese Datei nur für replay() ein und setzen dafür PAUER_LIB_ONLY.
+if (defined('PAUER_LIB_ONLY')) return;
 
 try {
   $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
@@ -290,7 +348,7 @@ try {
     $pdo = db();
     cleanup($pdo);
     if (($_GET['action'] ?? '') === 'start') reply(200, start_run($pdo));
-    $raw = file_get_contents('php://input', false, null, 0, 4096);
+    $raw = file_get_contents('php://input', false, null, 0, 16384);
     $body = json_decode($raw ?: '', true);
     if (!is_array($body)) reply(400, ['error' => 'invalid']);
     reply(200, submit($pdo, $body));

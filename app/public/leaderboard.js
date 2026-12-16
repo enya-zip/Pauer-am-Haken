@@ -4,6 +4,9 @@ const BOARD_SIZE = 10;
 const PLAYER_KEY = 'pauer-am-haken-player';
 // Lauf-ID der aktuellen Runde. Im sessionStorage, damit eine nach dem Neuladen fortgesetzte Runde sie behält.
 const RUN_KEY = 'pauer-am-haken-run';
+// Zeitpunkte aller Abwürfe dieser Runde (ms seit Erscheinen des Bauteils). Der Server rechnet damit
+// die Runde nach; Punkte und Höhe aus dem Browser zählen nicht.
+const DROPS_KEY = 'pauer-am-haken-drops';
 
 const words = {
   saving: 'WIRD GESPEICHERT …',
@@ -45,6 +48,12 @@ function readRun() {
 function writeRun(value) {
   try { if (value) sessionStorage.setItem(RUN_KEY, value); else sessionStorage.removeItem(RUN_KEY); } catch {}
 }
+function readDrops() {
+  try { const v = JSON.parse(sessionStorage.getItem(DROPS_KEY) || '[]'); return Array.isArray(v) ? v : []; } catch { return []; }
+}
+function writeDrops(value) {
+  try { sessionStorage.setItem(DROPS_KEY, JSON.stringify(value)); } catch {}
+}
 
 function readPlayer() {
   try { const v = JSON.parse(localStorage.getItem(PLAYER_KEY) || '{}'); return v && typeof v === 'object' ? v : {}; } catch { return {}; }
@@ -68,6 +77,7 @@ export function setupLeaderboard({ getRun }) {
   // bleibt das Spiel spielbar und nur das Eintragen geht für diese Runde nicht.
   function startRun() {
     writeRun('');
+    writeDrops([]);
     if (!configured()) return;
     const request = api('POST', {}, '?action=start')
       .then(data => { if (runRequest === request && typeof data?.run === 'string') writeRun(data.run); })
@@ -157,14 +167,13 @@ export function setupLeaderboard({ getRun }) {
       await runRequest;
       const runToken = readRun();
       if (!runToken) { setMessage('noRun'); return; }
-      const result = await api('POST', {
-        run: runToken, name, email, score: run.score, height: run.height, floors: run.floors,
-        perfects: run.perfects, streak: run.bestStreak
-      });
+      const result = await api('POST', { run: runToken, name, email, drops: readDrops() });
       writePlayer({ name, email });
       writeRun('');
       submittedRunId = run.id;
       // Die Antwort betrifft nur diesen Lauf, nie frühere Einträge derselben E-Mail-Adresse.
+      // Punkte und Höhe hat der Server aus den Abwürfen nachgerechnet.
+      $('board-score').textContent = number(result.score);
       lastResult = { name, rank: Number(result.rank), best: Number(result.score), height: Number(result.height), total: Number(result.total) };
       await loadBoard();
     } catch (error) {
@@ -192,6 +201,8 @@ export function setupLeaderboard({ getRun }) {
     // Neues Spiel: Ansicht für den nächsten Eintrag zurücksetzen.
     reset() { lastResult = null; setMessage(''); },
     // Neues Spiel ab Stockwerk 0: neue Lauf-ID holen.
-    startRun
+    startRun,
+    // Jeder Abwurf: Zeitpunkt merken (überlebt das Neuladen der Seite).
+    recordDrop(elapsed) { const drops = readDrops(); drops.push(elapsed); writeDrops(drops); }
   };
 }

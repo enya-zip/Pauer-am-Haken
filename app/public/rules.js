@@ -1,12 +1,27 @@
 /** Deterministic single-player crane stacking. Scores are personal, never ranked globally. */
 export const meta = { game: 'Pauer am Haken', minPlayers: 1, maxPlayers: 1 };
 const WORLD = 480;
+// Schwierigkeit pro Stockwerk. Bis Stockwerk 25 (75 m) unverändert wie im Original.
+// Danach wird es weiter schwerer, damit die Spitze der Rangliste Können belohnt und nicht Geduld:
+// Kran pro Stockwerk 10 ms schneller (bis 1100 ms), Wind +0,4 px (bis 30 px), Boni geben höchstens
+// bis 210 - 2 px pro Stockwerk Breite zurück (bis 120 px), und der Kran startet jedes Stockwerk an
+// einer anderen Stelle, damit kein fester Rhythmus entsteht.
+// Diese Datei ist identisch mit app/src/logic.js; die Rangliste rechnet sie in server/api/rangliste.php nach.
+function difficulty(level) {
+  const over = Math.max(0, level - 25);
+  return {
+    period: Math.max(1100, Math.max(1550, 3900 - level * 95) - over * 10),
+    wind: level >= 7 ? Math.min(30, Math.min(13, level * .55) + over * .4) : 0,
+    offset: over > 0 ? level * .7 : 0,
+    cap: Math.max(120, 210 - over * 2)
+  };
+}
 function motion(s, t) {
   const width = s.width;
   const range = WORLD - 44 - width;
-  const period = Math.max(1550, 3900 - s.level * 95);
-  const phase = t / period * Math.PI * 2 - Math.PI / 2 + (s.level % 2 ? Math.PI : 0);
-  const wind = s.level >= 7 ? Math.sin(t / 680 + s.level) * Math.min(13, s.level * .55) : 0;
+  const d = difficulty(s.level);
+  const phase = t / d.period * Math.PI * 2 - Math.PI / 2 + (s.level % 2 ? Math.PI : 0) + d.offset;
+  const wind = d.wind ? Math.sin(t / 680 + s.level) * d.wind : 0;
   return Math.max(22, Math.min(WORLD - 22 - width, 22 + range * (.5 + .5 * Math.sin(phase)) + wind));
 }
 export function setup(players) {
@@ -33,10 +48,10 @@ export function applyAction(s, playerId, a) {
   const bonus = perfect && streak % 3 === 0;
   let width = perfect ? s.width : overlap;
   let x = perfect ? s.x : left;
-  if (bonus) {const gain = Math.min(18,210-width);width+=gain;x=Math.max(22,Math.min(WORLD-22-width,x-gain/2));}
+  if (bonus) {const gain = Math.max(0, Math.min(18,difficulty(s.level).cap-width));width+=gain;x=Math.max(22,Math.min(WORLD-22-width,x-gain/2));}
   const points = perfect ? 150 + (bonus ? 200 : 0) : Math.round(50+50*overlap/s.width);
   const blocks = [...s.blocks,{x,width,level:s.level,perfect,bonus}];
   return {...s,level:s.level+1,score:s.score+points,x,width,streak,perfects:s.perfects+(perfect?1:0),bestStreak:Math.max(s.bestStreak,streak),ended:s.level>=999,blocks,last:{type:bonus?'bonus':perfect?'perfect':'placed',rawX,oldWidth:s.width,delta,points}};
 }
 export function isGameOver(s) {return s.ended ? {over:true,winner:null,score:s.score,height:s.level*3} : {over:false};}
-export function viewFor(s,playerId) {return {...s,canPlay:s.players.includes(playerId),motion:{world:WORLD,margin:22,period:Math.max(1550,3900-s.level*95),wind:s.level>=7?Math.min(13,s.level*.55):0}};}
+export function viewFor(s,playerId) {return {...s,canPlay:s.players.includes(playerId),motion:{world:WORLD,margin:22,...(({period,wind,offset})=>({period,wind,offset}))(difficulty(s.level))}};}

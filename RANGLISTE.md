@@ -16,8 +16,12 @@ Server: PHP 8.4 (FPM), MariaDB 10.11.
 
 ## Einrichtung (einmalig, bereits erledigt)
 - Datenbank `trieder_pauer_am_haken` mit [`server/rangliste.sql`](server/rangliste.sql) (frische Installation).
-  Eine Datenbank von vor Dezember 2026 einmal mit [`server/migration-2026-12.sql`](server/migration-2026-12.sql)
-  nachführen (phpMyAdmin → Reiter **SQL**, mehrfach ausführbar, ändert keine Einträge).
+  Die bestehende Datenbank einmal mit [`server/migration-2026-12-saison.sql`](server/migration-2026-12-saison.sql)
+  nachführen (phpMyAdmin → Reiter **SQL**, mehrfach ausführbar). Sie blendet beim ersten Ausführen alle
+  bisherigen Einträge aus («neue Saison», nichts wird gelöscht).
+- Startseite: [`server/httpdocs-root/index.php`](server/httpdocs-root/index.php) einmal von Hand nach
+  `httpdocs/index.php` hochladen und die bisherige Startseite dort löschen. Sie leitet
+  `game.ulrich-imboden.ch` auf `/pauer-am-haken/` weiter. Sie wird nicht per Git bereitgestellt.
 - Zugangsdaten in `pauer-am-haken-config.php` im obersten Ordner des Abos, **neben** `httpdocs`
   (Vorlage: [`server/pauer-am-haken-config.example.php`](server/pauer-am-haken-config.example.php)).
   Schlüssel: `host`, `port`, `database`, `user`, `password`. Optional `salt` (siehe unten), sonst nichts.
@@ -27,19 +31,35 @@ Server: PHP 8.4 (FPM), MariaDB 10.11.
 - **Lauf-ID:** Beim Spielstart holt das Spiel eine einmalige Lauf-ID (`POST api/rangliste.php?action=start`).
   Eintragen geht nur mit dieser ID, nur einmal und nur innerhalb von 2 Stunden. Ist der Server beim Start nicht
   erreichbar, bleibt das Spiel spielbar, nur das Eintragen geht für diese Runde nicht.
-- **Mindestspielzeit:** Der Server misst die Zeit vom Start bis zum Eintrag und verlangt mindestens
-  0,4 s pro Stockwerk (minus 5 s Puffer). Herleitung im Kommentar in `server/api/rangliste.php`.
-- **Plausibilität:** höchstens 350 Punkte pro Stockwerk, 3 m pro Stockwerk.
+- **Nachrechnen:** Das Spiel schickt nur die Zeitpunkte der Abwürfe. Der Server spielt die Runde mit einer
+  Kopie der Spielregeln (`replay()` in `server/api/rangliste.php`) nach und berechnet Punkte, Höhe, Stockwerke,
+  perfekte Treffer und Serie selbst. Werte aus dem Browser zählen nicht. Die Runde muss nach den Regeln beendet sein.
+- **Mindestspielzeit:** Der Server misst die Zeit vom Start bis zum Eintrag. Echte Spielzeit ist mindestens
+  die Summe aller Abwurf-Zeitpunkte plus 460 ms Fallanimation pro Abwurf; verlangt werden 95 % davon minus 5 s
+  Puffer. Herleitung im Kommentar in `server/api/rangliste.php`.
 - **Grenzen pro Stunde:** 300 Lauf-Starts und 60 Einträge pro IP-Adresse, 20 Einträge pro E-Mail-Adresse.
   IP-Adressen werden nie im Klartext gespeichert, nur als gesalzener Hash (Tages-Salt; Schlüssel aus dem
   Datenbankpasswort abgeleitet oder aus `salt` in der Config). Diese Zeilen werden nach 24 Stunden gelöscht.
 - **Sperrliste für Namen** (grobe Schimpfwörter DE, CH, FR, IT, EN, auch mit Ziffern statt Buchstaben).
   Liste in `server/api/rangliste.php`, `BLOCK_ANYWHERE` und `BLOCK_WORD`.
-- Restrisiko: Die Punkte rechnet weiterhin der Browser. Wer sich auskennt und die Mindestzeit abwartet, kann
-  eine plausible, aber falsche Punktzahl einsenden. Darum vor einer Gewinnerauswahl die Moderation ansehen.
+- Restrisiko: Ein Programm könnte perfekte Abwurf-Zeitpunkte ausrechnen. Es muss dann aber in Echtzeit so lange
+  warten wie ein perfekter Mensch. Ganz verhindern liesse sich das nur, wenn der Server live mitspielt.
+  Vor einer Gewinnerauswahl die Moderation ansehen.
+
+## Spielregeln ändern
+Die Regeln stehen dreimal und müssen gleich bleiben: `app/public/rules.js`, `app/src/logic.js` (identische Kopie)
+und `replay()` in `server/api/rangliste.php`. Nach jeder Änderung prüfen:
+```sh
+node app/tests/rules.check.mjs
+node app/tests/difficulty.check.mjs
+node server/tests/replay-compare.mjs /pfad/zu/php 10000   # PHP 8.4 mit derselben Rechnung wie das Spiel
+```
+Schwierigkeit: bis Stockwerk 25 (75 m) wie im Original. Danach wird der Kran schneller (bis 1100 ms Periode
+ab Stockwerk 70), der Wind stärker (bis 30 px), Boni geben weniger Breite zurück (bis 120 px), und der Kran startet
+jedes Stockwerk an einer anderen Stelle.
 
 ## Moderation (phpMyAdmin)
-- **`pauer_am_haken_moderation`**: alle Einträge, neueste zuerst, mit `id`, `versteckt`, Name, E-Mail, Punkten,
+- **`pauer_am_haken_moderation`**: alle Einträge, neueste zuerst, mit `id`, `versteckt`, `nachgerechnet`, Name, E-Mail, Punkten,
   Stockwerken, `dauer_sekunden` und `sekunden_pro_stockwerk`. Sehr kleine Werte bei `sekunden_pro_stockwerk`
   (unter etwa 1) sind verdächtig.
 - **Ausblenden:** in der Tabelle `pauer_am_haken_alle_spiele` beim Eintrag `versteckt` auf `1` setzen, oder:
