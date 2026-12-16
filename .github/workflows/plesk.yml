@@ -1,7 +1,8 @@
 # Bereitet Pauer am Haken bei jedem Push auf "main" für den Plesk-Server vor.
 # Spiel (app/public) und Ranglisten-Schnittstelle (server/api) werden zusammen in den
-# Branch "plesk" gelegt. Plesk (Git-Erweiterung) holt diesen Branch per Webhook und
-# kopiert ihn nach httpdocs/pauer-am-haken -> ulrich-imboden.ch/pauer-am-haken
+# Branch "plesk" gelegt. Plesk (Git-Erweiterung) holt diesen Branch MANUELL (Pull + Deploy,
+# bewusst ohne Webhook) nach httpdocs/pauer-am-haken -> game.ulrich-imboden.ch/pauer-am-haken
+# Die Actions sind auf Commit-SHA gepinnt; der Tag steht als Kommentar dahinter.
 name: Spiel für Plesk bereitstellen
 
 on:
@@ -21,7 +22,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Dateien zusammenstellen
         run: |
           mkdir dist
@@ -30,7 +31,7 @@ jobs:
           BUILD=${GITHUB_SHA::7}
           echo "{\"build\":\"$BUILD\"}" > dist/version.json
       # enable_jekyll: true verhindert nur die überflüssige Datei .nojekyll.
-      - uses: peaceiris/actions-gh-pages@v4
+      - uses: peaceiris/actions-gh-pages@84c30a85c19949d7eee79c4ff27748b70285e453 # v4.1.0
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           publish_dir: ./dist

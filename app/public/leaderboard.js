@@ -2,6 +2,8 @@ import { LEADERBOARD } from './leaderboard-config.js';
 
 const BOARD_SIZE = 10;
 const PLAYER_KEY = 'pauer-am-haken-player';
+// Lauf-ID der aktuellen Runde. Im sessionStorage, damit eine nach dem Neuladen fortgesetzte Runde sie behält.
+const RUN_KEY = 'pauer-am-haken-run';
 
 const words = {
   saving: 'WIRD GESPEICHERT …',
@@ -10,6 +12,9 @@ const words = {
   error: 'Die Rangliste ist gerade nicht erreichbar. Versuch es später nochmal.',
   notConfigured: 'Die Rangliste ist noch nicht verbunden.',
   tooMany: 'Zu viele Einträge in kurzer Zeit. Versuch es später nochmal.',
+  name: 'Dieser Name passt nicht auf die Baustelle. Versuch einen anderen.',
+  run: 'Diese Runde kann nicht eingetragen werden. Spiel eine neue Runde und versuch es nochmal.',
+  noRun: 'Beim Start dieser Runde war die Rangliste nicht erreichbar. Diese Runde kann leider nicht eingetragen werden.',
   empty: 'Noch keine Einträge. Sei die erste Person auf der Rangliste!',
   yourRank: 'Dein Platz: {rank} von {total}',
   you: 'DU',
@@ -26,8 +31,19 @@ async function api(method, body, query = '') {
     body: body ? JSON.stringify(body) : undefined,
     cache: 'no-store'
   });
-  if (!response.ok) throw new Error(response.status === 429 ? 'tooMany' : 'error');
+  if (!response.ok) {
+    if (response.status === 429) throw new Error('tooMany');
+    const data = await response.json().catch(() => ({}));
+    throw new Error(data && (data.error === 'name' || data.error === 'run') ? data.error : 'error');
+  }
   return response.json();
+}
+
+function readRun() {
+  try { return sessionStorage.getItem(RUN_KEY) || ''; } catch { return ''; }
+}
+function writeRun(value) {
+  try { if (value) sessionStorage.setItem(RUN_KEY, value); else sessionStorage.removeItem(RUN_KEY); } catch {}
 }
 
 function readPlayer() {
@@ -46,7 +62,18 @@ export function setupLeaderboard({ getRun }) {
   const list = $('board-list');
   const message = $('board-message');
   const submit = $('board-submit');
-  let submittedRunId = null, lastResult = null, busy = false;
+  let submittedRunId = null, lastResult = null, busy = false, runRequest = null;
+
+  // Neue Runde: Lauf-ID beim Server holen. Das Spiel wartet nicht darauf; schlägt es fehl,
+  // bleibt das Spiel spielbar und nur das Eintragen geht für diese Runde nicht.
+  function startRun() {
+    writeRun('');
+    if (!configured()) return;
+    const request = api('POST', {}, '?action=start')
+      .then(data => { if (runRequest === request && typeof data?.run === 'string') writeRun(data.run); })
+      .catch(() => {});
+    runRequest = request;
+  }
 
   function show(view) {
     $('board-entry').hidden = view !== 'form';
@@ -78,13 +105,18 @@ export function setupLeaderboard({ getRun }) {
       const rows = await api('GET', null, '?limit=' + BOARD_SIZE);
       let marked = false;
       for (const entry of rows) {
-        const mine = Boolean(lastResult) && !marked && Number(entry.rank) === lastResult.rank && entry.name === lastResult.name;
+        const mine = Boolean(lastResult) && !marked && Number(entry.rank) === lastResult.rank && entry.name === lastResult.name && Number(entry.score) === lastResult.best;
         if (mine) marked = true;
         list.append(row(entry.rank, entry.name, entry.score, entry.height, mine));
       }
       if (lastResult && !marked) {
-        const gap = document.createElement('li'); gap.className = 'board-gap'; gap.textContent = '…';
-        list.append(gap, row(lastResult.rank, lastResult.name, lastResult.best, lastResult.height, true));
+        // Lauf ausserhalb der gezeigten Plätze: mit «…» darunter. Steht dort schon ein besserer Lauf
+        // derselben Person, erscheint dieser Lauf ohne «…» als eigene Zeile.
+        if (lastResult.rank > rows.length) {
+          const gap = document.createElement('li'); gap.className = 'board-gap'; gap.textContent = '…';
+          list.append(gap);
+        }
+        list.append(row(lastResult.rank, lastResult.name, lastResult.best, lastResult.height, true));
       }
       if (lastResult) {
         $('board-rank').textContent = words.yourRank.replace('{rank}', lastResult.rank).replace('{total}', lastResult.total);
@@ -122,16 +154,23 @@ export function setupLeaderboard({ getRun }) {
     if (!configured()) { setMessage('notConfigured'); return; }
     busy = true; submit.disabled = true; submit.textContent = words.saving; setMessage('');
     try {
+      await runRequest;
+      const runToken = readRun();
+      if (!runToken) { setMessage('noRun'); return; }
       const result = await api('POST', {
-        name, email, score: run.score, height: run.height, floors: run.floors,
+        run: runToken, name, email, score: run.score, height: run.height, floors: run.floors,
         perfects: run.perfects, streak: run.bestStreak
       });
       writePlayer({ name, email });
+      writeRun('');
       submittedRunId = run.id;
-      lastResult = { name, rank: Number(result.rank), best: result.best_score, height: result.best_height, total: Number(result.total) };
+      // Die Antwort betrifft nur diesen Lauf, nie frühere Einträge derselben E-Mail-Adresse.
+      lastResult = { name, rank: Number(result.rank), best: Number(result.score), height: Number(result.height), total: Number(result.total) };
       await loadBoard();
     } catch (error) {
-      setMessage(error.message === 'tooMany' ? 'tooMany' : 'error');
+      // Lauf-ID ungültig (abgelaufen, schon benutzt): Sie ist verbraucht, ein neuer Versuch hilft nicht.
+      if (error.message === 'run') writeRun('');
+      setMessage(['tooMany', 'name', 'run'].includes(error.message) ? error.message : 'error');
     } finally {
       busy = false; submit.disabled = false; submit.textContent = words.submit;
     }
@@ -151,6 +190,8 @@ export function setupLeaderboard({ getRun }) {
 
   return {
     // Neues Spiel: Ansicht für den nächsten Eintrag zurücksetzen.
-    reset() { lastResult = null; setMessage(''); }
+    reset() { lastResult = null; setMessage(''); },
+    // Neues Spiel ab Stockwerk 0: neue Lauf-ID holen.
+    startRun
   };
 }

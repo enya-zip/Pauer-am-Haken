@@ -1,58 +1,61 @@
 # Pauer am Haken auf dem Plesk-Server (Hosttech)
 
-Öffentliche Adresse: **https://ulrich-imboden.ch/pauer-am-haken**
+Öffentliche Adresse: **https://game.ulrich-imboden.ch/pauer-am-haken**
 
 So läuft es:
 1. Push auf `main` → GitHub Action [`.github/workflows/plesk.yml`](.github/workflows/plesk.yml) legt Spiel
    (`app/public`) und Ranglisten-Schnittstelle (`server/api`) fertig in den Branch **`plesk`**.
-2. GitHub meldet den Push per **Webhook** an Plesk → Plesk holt `plesk` und kopiert ihn nach
-   `httpdocs/pauer-am-haken`.
-3. Die Rangliste speichert in einer **MySQL-Datenbank** auf demselben Server. Spieler geben Name und
-   E-Mail-Adresse ein. Sichtbar sind nur **Platz, Name, Höhe und Punkte**, die E-Mail-Adresse bleibt in der Datenbank.
+2. In Plesk wird dieser Branch **manuell** geholt (bewusst ohne Webhook):
+   Plesk → `game.ulrich-imboden.ch` → **Git** → **Pull updates**, danach **Deploy**.
+   Ziel: `httpdocs/pauer-am-haken`.
+3. Die Rangliste speichert in der MariaDB-Datenbank **`trieder_pauer_am_haken`** auf demselben Server.
+   Spieler geben Name und E-Mail-Adresse ein. Sichtbar sind nur **Platz, Name, Höhe und Punkte**,
+   die E-Mail-Adresse verlässt den Server nie.
 
-Voraussetzung: Die Domain `ulrich-imboden.ch` liegt in diesem Plesk-Abo, mit PHP 8 (Standard bei Hosttech).
+Server: PHP 8.4 (FPM), MariaDB 10.11.
 
-## 1. Datenbank anlegen (einmalig)
-1. Plesk → `ulrich-imboden.ch` → **Datenbanken** → **Datenbank hinzufügen**.
-   Name z. B. `pauer_am_haken`, Benutzer und Passwort anlegen (Passwort notieren).
-2. Bei der neuen Datenbank auf **phpMyAdmin** → Reiter **SQL** → Inhalt von
-   [`server/rangliste.sql`](server/rangliste.sql) einfügen → **OK**.
+## Einrichtung (einmalig, bereits erledigt)
+- Datenbank `trieder_pauer_am_haken` mit [`server/rangliste.sql`](server/rangliste.sql) (frische Installation).
+  Eine Datenbank von vor Dezember 2026 einmal mit [`server/migration-2026-12.sql`](server/migration-2026-12.sql)
+  nachführen (phpMyAdmin → Reiter **SQL**, mehrfach ausführbar, ändert keine Einträge).
+- Zugangsdaten in `pauer-am-haken-config.php` im obersten Ordner des Abos, **neben** `httpdocs`
+  (Vorlage: [`server/pauer-am-haken-config.example.php`](server/pauer-am-haken-config.example.php)).
+  Schlüssel: `host`, `port`, `database`, `user`, `password`. Optional `salt` (siehe unten), sonst nichts.
+- Plesk → Git: Repository `enya-zip/Pauer-am-Haken`, Branch `plesk`, Pfad `httpdocs/pauer-am-haken`, manuell.
 
-## 2. Zugangsdaten hinterlegen (einmalig, nicht im Repository)
-1. Plesk → **Dateien**. Im obersten Ordner des Abos (dort, wo auch `httpdocs` liegt, **nicht** darin)
-   die Datei `pauer-am-haken-config.php` anlegen.
-2. Inhalt aus [`server/pauer-am-haken-config.example.php`](server/pauer-am-haken-config.example.php)
-   übernehmen und Datenbankname, Benutzer und Passwort eintragen. `host` ist meist `localhost`
-   (steht in Plesk bei der Datenbank).
+## Schutz gegen Fälschung und Spam
+- **Lauf-ID:** Beim Spielstart holt das Spiel eine einmalige Lauf-ID (`POST api/rangliste.php?action=start`).
+  Eintragen geht nur mit dieser ID, nur einmal und nur innerhalb von 2 Stunden. Ist der Server beim Start nicht
+  erreichbar, bleibt das Spiel spielbar, nur das Eintragen geht für diese Runde nicht.
+- **Mindestspielzeit:** Der Server misst die Zeit vom Start bis zum Eintrag und verlangt mindestens
+  0,4 s pro Stockwerk (minus 5 s Puffer). Herleitung im Kommentar in `server/api/rangliste.php`.
+- **Plausibilität:** höchstens 350 Punkte pro Stockwerk, 3 m pro Stockwerk.
+- **Grenzen pro Stunde:** 300 Lauf-Starts und 60 Einträge pro IP-Adresse, 20 Einträge pro E-Mail-Adresse.
+  IP-Adressen werden nie im Klartext gespeichert, nur als gesalzener Hash (Tages-Salt; Schlüssel aus dem
+  Datenbankpasswort abgeleitet oder aus `salt` in der Config). Diese Zeilen werden nach 24 Stunden gelöscht.
+- **Sperrliste für Namen** (grobe Schimpfwörter DE, CH, FR, IT, EN, auch mit Ziffern statt Buchstaben).
+  Liste in `server/api/rangliste.php`, `BLOCK_ANYWHERE` und `BLOCK_WORD`.
+- Restrisiko: Die Punkte rechnet weiterhin der Browser. Wer sich auskennt und die Mindestzeit abwartet, kann
+  eine plausible, aber falsche Punktzahl einsenden. Darum vor einer Gewinnerauswahl die Moderation ansehen.
 
-Liegt die Website nicht unter `httpdocs`, sondern tiefer verschachtelt, findet die Schnittstelle die Datei
-nicht. Dann in Plesk unter **PHP-Einstellungen** → zusätzliche Direktiven eine Umgebungsvariable `PAUER_CONFIG`
-mit dem vollen Pfad setzen oder die Datei so ablegen, dass sie drei Ordner über `pauer-am-haken/api/` liegt.
-
-## 3. Git-Deployment mit Webhook (einmalig)
-1. Plesk → `ulrich-imboden.ch` → **Git** → **Repository hinzufügen** → **Remote-Git-Hosting**.
-2. Repository-URL: `https://github.com/enya-zip/Pauer-am-Haken.git`
-   (privates Repository: SSH-Adresse `git@github.com:enya-zip/Pauer-am-Haken.git` verwenden und den von
-   Plesk angezeigten öffentlichen Schlüssel auf GitHub unter **Settings → Deploy keys** eintragen, nur Lesezugriff).
-3. **Bereitstellungsmodus: Automatisch**. **Bereitstellungspfad:** `httpdocs/pauer-am-haken`.
-4. Nach dem Anlegen in den Repository-Einstellungen den **Branch** auf `plesk` stellen.
-   (Der Branch existiert erst nach dem ersten Lauf der GitHub Action, also nach dem ersten Push auf `main`.)
-5. Plesk zeigt eine **Webhook-URL**. Auf GitHub: **Settings → Webhooks → Add webhook** →
-   Payload URL = diese Adresse, Content type `application/json`, Event **Just the push event** → speichern.
-
-Ab jetzt: Commit auf `main` → nach etwa einer Minute ist die neue Version unter
-`ulrich-imboden.ch/pauer-am-haken` online.
-
-## Einträge ansehen und löschen
-Plesk → Datenbanken → phpMyAdmin:
-- `pauer_am_haken_rangliste`: bestes Ergebnis pro Spieler mit Name, E-Mail, Punkten, Höhe, Stockwerken,
-  perfekten Treffern, bester Serie, Anzahl Läufe und Datum.
-- `pauer_am_haken_alle_spiele`: alle einzelnen Spiele. Hier lassen sich Einträge löschen
-  (Auskunfts- oder Löschanfragen nach Datenschutzgesetz, verdächtige Punktzahlen).
+## Moderation (phpMyAdmin)
+- **`pauer_am_haken_moderation`**: alle Einträge, neueste zuerst, mit `id`, `versteckt`, Name, E-Mail, Punkten,
+  Stockwerken, `dauer_sekunden` und `sekunden_pro_stockwerk`. Sehr kleine Werte bei `sekunden_pro_stockwerk`
+  (unter etwa 1) sind verdächtig.
+- **Ausblenden:** in der Tabelle `pauer_am_haken_alle_spiele` beim Eintrag `versteckt` auf `1` setzen, oder:
+  ```sql
+  UPDATE pauer_am_haken_alle_spiele SET versteckt = 1 WHERE id = 123;
+  ```
+  Wieder einblenden mit `versteckt = 0`. Versteckte Einträge erscheinen weder im Spiel noch in
+  `pauer_am_haken_rangliste`. Hat dieselbe E-Mail einen anderen sichtbaren Eintrag, rückt dieser nach.
+- Alle Einträge einer Person ausblenden:
+  ```sql
+  UPDATE pauer_am_haken_alle_spiele SET versteckt = 1 WHERE email = 'name@example.ch';
+  ```
+- **`pauer_am_haken_rangliste`**: bestes sichtbares Ergebnis pro Spieler mit E-Mail, Anzahl Läufe und Datum.
+- **Löschen** (Auskunfts- oder Löschanfragen nach Datenschutzgesetz): Zeilen in `pauer_am_haken_alle_spiele` löschen.
 
 ## Gut zu wissen
-- Rangiert wird nach **Punkten**. Pro E-Mail-Adresse zählt nur das beste Ergebnis.
-- Höchstens 20 Einträge pro E-Mail-Adresse und Stunde (Spam-Schutz).
-- Die Punkte werden im Browser berechnet. Die Schnittstelle lehnt unmögliche Werte ab
-  (mehr als 350 Punkte pro Stockwerk). Verdächtige Einträge vor einer Gewinnerauswahl trotzdem prüfen.
-- Die bisherige Supabase-Rangliste und die GitHub-Pages-Version werden nicht mehr verwendet.
+- Rangiert wird nach **Punkten**. Pro E-Mail-Adresse zählt nur das beste sichtbare Ergebnis, mit dem Namen,
+  der bei diesem Eintrag angegeben wurde.
+- Die Antwort auf einen Eintrag nennt nur Platz und Werte dieses Laufs, nie frühere Einträge derselben E-Mail.

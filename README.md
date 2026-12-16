@@ -3,10 +3,10 @@
 Das Baustellenspiel von Ulrich Imboden: Ein Kran, dein Timing. Stockwerk um Stockwerk bauen,
 dreimal perfekt = Pauer-Bonus.
 
-- Öffentlich unter https://ulrich-imboden.ch/pauer-am-haken (Plesk-Server bei Hosttech).
-- Spiel: `app/public`. Ranglisten-Schnittstelle (PHP + MySQL): `server/`.
-  Jeder Push auf `main` wird automatisch per Webhook auf den Plesk-Server gebracht.
-  Einrichtung, Datenbank und Webhook: siehe [RANGLISTE.md](RANGLISTE.md).
+- Öffentlich unter https://game.ulrich-imboden.ch/pauer-am-haken (Plesk-Server bei Hosttech).
+- Spiel: `app/public`. Ranglisten-Schnittstelle (PHP + MariaDB, Datenbank `trieder_pauer_am_haken`): `server/`.
+  Jeder Push auf `main` baut den Branch `plesk`; Plesk holt ihn manuell (Pull + Deploy).
+  Einrichtung, Schutzmassnahmen und Moderation: siehe [RANGLISTE.md](RANGLISTE.md).
 - Das Spiel braucht keinen Spielserver. `app/public/local-room.js` ersetzt deshalb die WebSocket-Verbindung
   zum Higgsfield-Server und rechnet mit denselben Spielregeln (`app/public/rules.js`) direkt im Browser.
   Der ursprüngliche Server-Code in `app/src` ist unverändert geblieben.
